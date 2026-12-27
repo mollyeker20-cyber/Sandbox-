@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="da"><head><meta charset="utf-8">
+<title>Abekassen</title>
+<meta name="claude:search" content="Abekassen er en 3D-fysiksandkasse, hvor man bevæger sig med armene. Man skubber sig frem, klatrer, springer, bygger med klodser og bolde og vælger mellem tre baner.">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<style>
+:root{box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+html,body{height:100%;margin:0;overflow:hidden;background:#111;font:14px system-ui,sans-serif;color:#fff;user-select:none;-webkit-user-select:none}
+canvas{display:block;touch-action:none}
+#top,#bot{position:fixed;left:8px;right:8px;display:flex;flex-wrap:wrap;gap:6px}
+#top{top:calc(8px + env(safe-area-inset-top,0px))}#bot{bottom:calc(8px + env(safe-area-inset-bottom,0px))}
+button{font:inherit;font-weight:700;color:#fff;background:#000a;border:2px solid #fff6;border-radius:10px;padding:9px 13px;touch-action:none}
+#help{width:100%;text-shadow:0 1px 3px #000}
+#dot{position:fixed;top:50%;left:50%;width:10px;height:10px;margin:-5px;border-radius:9px;border:2px solid #fff;pointer-events:none}
+</style></head><body>
+<div id="dot"></div>
+<div id="top"><button data-m="0">Jungle</button><button data-m="1">Tagene</button><button data-m="2">Månen</button><button id="vr" hidden>Start VR</button>
+<div id="help">Sigt på noget tæt på, hold venstre museknap (eller GRIB) og træk NED for at skubbe dig afsted. Slip for at flyve. Kig: højreklik-træk eller piletaster.</div></div>
+<div id="bot"><button id="grab">✋ GRIB</button><button data-a="box">Klods (1)</button><button data-a="ball">Bold (2)</button><button data-a="plank">Planke (3)</button><button data-a="throw">Løft/kast (F)</button><button data-a="del">Slet (X)</button><button data-a="reset">Forfra (R)</button></div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+const T=THREE,V=(x=0,y=0,z=0)=>new T.Vector3(x,y,z);
+const R=new T.WebGLRenderer({antialias:true});R.setSize(innerWidth,innerHeight);R.xr.enabled=true;document.body.appendChild(R.domElement);
+const scene=new T.Scene(),cam=new T.PerspectiveCamera(80,innerWidth/innerHeight,.05,300),rig=new T.Group();
+rig.add(cam);scene.add(rig,new T.HemisphereLight(0xffffff,0x445533,.9));
+const sun=new T.DirectionalLight(0xffffff,.5);sun.position.set(5,10,3);scene.add(sun);
+const world=new T.Group();scene.add(world);
+let solids=[],props=[],grav=14,map=0,yaw=0,pitch=-.6,anchor=null,held=null,dx=0,dy=0;
+const pos=V(),vel=V(),keys={};
+
+function add(x,y,z,w,h,d,c,ball){
+  const m=new T.Mesh(ball?new T.SphereGeometry(w/2,16,12):new T.BoxGeometry(w,h,d),new T.MeshLambertMaterial({color:c}));
+  m.position.set(x,y,z);m.userData={half:V(w/2,h/2,d/2),v:V(),ball};world.add(m);solids.push(m);return m;
+}
+function rnd(a,b){return a+Math.random()*(b-a)}
+function load(i){
+  map=i;world.clear();solids=[];props=[];anchor=held=null;vel.set(0,0,0);pos.set(0,2,8);yaw=0;pitch=-.6;
+  const sky=[0x87c9e8,0xf2a06b,0x05060f][i];scene.background=new T.Color(sky);scene.fog=new T.Fog(sky,30,90);
+  grav=i==2?4:14;
+  add(0,-.5,0,60,1,60,[0x3f7d3a,0x3a3a44,0x8d8d96][i]);
+  for(const s of[-1,1]){add(s*30,3,0,1,6,60,0x6b5844);add(0,3,s*30,60,6,1,0x6b5844)}
+  if(i==0)for(let k=0;k<22;k++){const x=rnd(-25,25),z=rnd(-25,3),h=rnd(5,11);add(x,h/2,z,1.2,h,1.2,0x7a4a25);add(x,h+.4,z,4,.8,4,0x2f9e44)}
+  if(i==1){for(let k=0;k<20;k++){const x=(k%5-2)*9,z=(Math.floor(k/5)-2)*9-4,h=rnd(2,9);add(x,h/2,z,5,h,5,[0x58627a,0x7a586c,0x4f7a75][k%3])}
+    for(let k=0;k<4;k++)add(0,1+k,3-k*2,3,.3,1.5,0xd9b44a)}
+  if(i==2){for(let k=0;k<25;k++){const s=rnd(1,4);add(rnd(-25,25),s/2+(k%3?0:rnd(3,8)),rnd(-25,3),s,s*.7,s,0x6f7078)}}
+  for(let k=0;k<5;k++)spawn(k%2?'ball':'box',V(rnd(-4,4),3,rnd(0,4)));
+}
+let aimer=null;
+function look(){return R.xr.isPresenting&&aimer?V(0,0,-1).applyQuaternion(aimer.getWorldQuaternion(new T.Quaternion())):V(0,0,-1).applyEuler(new T.Euler(pitch,yaw,0,'YXZ'))}
+function eye(){return (R.xr.isPresenting&&aimer?aimer:cam).getWorldPosition(V())}
+function spawn(type,at){
+  if(props.length>60)world.remove(solids.splice(solids.indexOf(props[0]),1)[0]),props.shift();
+  const p=at||pos.clone().add(V(0,.6,0)).addScaledVector(look(),2.5),c=Math.random()*0xffffff;
+  const m=type=='plank'?add(p.x,p.y,p.z,3,.3,1,0xb5813f):add(p.x,p.y,p.z,.9,.9,.9,c,type=='ball');
+  props.push(m);
+}
+const ray=new T.Raycaster();
+function aim(far){ray.set(eye(),look());ray.far=far;return ray.intersectObjects(solids)[0]}
+function act(a){
+  if(a=='reset')return load(map);
+  if(a=='throw'){
+    if(held){held.userData.v.copy(look()).multiplyScalar(16);held=null;return}
+    const h=aim(5);if(h&&props.includes(h.object))held=h.object;return}
+  if(a=='del'){const h=aim(12);if(h&&props.includes(h.object)){world.remove(h.object);solids.splice(solids.indexOf(h.object),1);props.splice(props.indexOf(h.object),1);held=anchor=null}return}
+  spawn(a);
+}
+function grabStart(){const h=aim(4);anchor=h?h.point:null}
+function grabEnd(){anchor=null;vel.clampLength(0,14)}
+
+// Skubber en kugle ud af en kasse og giver retningen tilbage
+function push(p,r,o){
+  const h=o.userData.half,c=o.position,q=V(T.MathUtils.clamp(p.x,c.x-h.x,c.x+h.x),T.MathUtils.clamp(p.y,c.y-h.y,c.y+h.y),T.MathUtils.clamp(p.z,c.z-h.z,c.z+h.z));
+  const d=p.clone().sub(q),l=d.length();
+  if(l>=r)return null;
+  if(l<1e-5){const n=V(0,1,0);p.y=c.y+h.y+r;return n}
+  const n=d.divideScalar(l);p.addScaledVector(n,r-l);return n;
+}
+function physics(dt){
+  for(const m of props){
+    if(m==held){m.position.copy(eye()).addScaledVector(look(),2);m.userData.v.set(0,0,0);continue}
+    const u=m.userData,h=u.half;u.v.y-=grav*dt;m.position.addScaledVector(u.v,dt);
+    for(const o of solids){if(o==m)continue;
+      const g=o.userData.half,d=m.position.clone().sub(o.position);
+      const ox=h.x+g.x-Math.abs(d.x),oy=h.y+g.y-Math.abs(d.y),oz=h.z+g.z-Math.abs(d.z);
+      if(ox<=0||oy<=0||oz<=0)continue;
+      const a=oy<=ox&&oy<=oz?'y':ox<oz?'x':'z',ov={x:ox,y:oy,z:oz}[a],s=Math.sign(d[a])||1;
+      m.position[a]+=s*ov;
+      if(u.v[a]*s<0)u.v[a]*=u.ball?-.7:-.15;
+      if(a=='y')u.v.x*=u.ball?.995:.9,u.v.z*=u.ball?.995:.9;
+    }
+    if(m.position.y<-20)m.position.set(0,5,0),u.v.set(0,0,0);
+  }
+}
+// VR: rigtig armbevægelse med controllerne
+const hands=[0,1].map(i=>{const g=R.xr.getController(i);g.add(new T.Mesh(new T.SphereGeometry(.09),new T.MeshLambertMaterial({color:0xc98b52})));rig.add(g);const h={g,a:null,n:null,src:null,turned:false,clicked:false};
+  g.addEventListener('connected',e=>h.src=e.data);
+  g.addEventListener('selectstart',()=>{aimer=g;act(h.src&&h.src.handedness=='left'?'del':'throw')});
+  g.addEventListener('squeezestart',()=>{aimer=g;act(h.src&&h.src.handedness=='left'?'ball':'box')});
+  return h});
+function vrButtons(){
+  for(const h of hands){const p=h.src&&h.src.gamepad;if(!p)continue;
+    const x=p.axes[2]||0,c=!!(p.buttons[3]&&p.buttons[3].pressed);
+    if(h.src.handedness=='right'){
+      if(Math.abs(x)>.7&&!h.turned){rig.rotation.y-=Math.sign(x)*Math.PI/6;h.turned=true;hands.forEach(k=>k.a=null)}
+      if(Math.abs(x)<.3)h.turned=false;
+      if(c&&!h.clicked)load((map+1)%3);
+    }else if(c&&!h.clicked)act('plank');
+    h.clicked=c;
+  }
+}
+function vrMove(dt){
+  const move=V();let n=0;rig.updateMatrixWorld(true);
+  for(const h of hands){
+    const p=h.g.getWorldPosition(V());
+    if(h.a){const d=p.clone().sub(h.a);if(d.dot(h.n)>.06||d.length()>.8)h.a=null;else{move.sub(d);n++;continue}}
+    for(const o of solids){const q=p.clone(),nn=push(q,.09,o);if(nn){h.a=q;h.n=nn;move.add(q.clone().sub(p));n++;break}}
+  }
+  if(n){move.divideScalar(n);pos.add(move);vel.copy(move).divideScalar(dt).clampLength(0,10)}
+  return n;
+}
+let last=0;
+R.setAnimationLoop(t=>{
+  const dt=Math.min((t-last)/1000,.033)||.016;last=t;
+  const xr=R.xr.isPresenting;
+  yaw+=((keys.ArrowLeft?1:0)-(keys.ArrowRight?1:0))*2*dt;
+  pitch=T.MathUtils.clamp(pitch+((keys.ArrowUp?1:0)-(keys.ArrowDown?1:0))*1.5*dt,-1.5,1.5);
+  if(xr)vrButtons();
+  let planted=xr?vrMove(dt):0;
+  if(!xr&&anchor){
+    const f=V(-Math.sin(yaw),0,-Math.cos(yaw)),r=V(Math.cos(yaw),0,-Math.sin(yaw));
+    const step=f.multiplyScalar(dy*.014).addScaledVector(r,-dx*.012);step.y=dy*.012;
+    vel.lerp(step.divideScalar(dt).clampLength(0,14),.35);planted=1;
+    pos.addScaledVector(vel,dt);
+    if(pos.distanceTo(anchor)>6)grabEnd();
+  }else if(!planted){vel.y-=grav*dt;pos.addScaledVector(vel,dt)}
+  dx=dy=0;
+  for(const o of solids){if(o==held)continue;const n=push(pos,.5,o);if(n){const i=vel.dot(n);if(i<0)vel.addScaledVector(n,-i);if(n.y>.7&&!anchor)vel.x*=.88,vel.z*=.88}}
+  if(pos.y<-20)load(map);
+  rig.position.set(pos.x,pos.y-(xr?.5:0),pos.z);
+  if(!xr){cam.position.set(0,.6,0);cam.rotation.set(pitch,yaw,0,'YXZ')}
+  hands.forEach(h=>h.g.visible=xr);
+  physics(dt);R.render(scene,cam);
+});
+let looking=null,pulling=null;
+addEventListener('pointerdown',e=>{
+  if(e.target.id=='grab'||(e.target==R.domElement&&e.button==0&&e.pointerType=='mouse')){pulling={id:e.pointerId,x:e.clientX,y:e.clientY};grabStart()}
+  else if(e.target==R.domElement)looking={id:e.pointerId,x:e.clientX,y:e.clientY};
+});
+addEventListener('pointermove',e=>{
+  if(pulling&&e.pointerId==pulling.id){dx+=e.clientX-pulling.x;dy+=e.clientY-pulling.y;pulling.x=e.clientX;pulling.y=e.clientY}
+  if(looking&&e.pointerId==looking.id){yaw-=(e.clientX-looking.x)*.005;pitch=T.MathUtils.clamp(pitch-(e.clientY-looking.y)*.005,-1.5,1.5);looking.x=e.clientX;looking.y=e.clientY}
+});
+function up(e){if(pulling&&e.pointerId==pulling.id){pulling=null;grabEnd()}if(looking&&e.pointerId==looking.id)looking=null}
+addEventListener('pointerup',up);addEventListener('pointercancel',up);
+addEventListener('contextmenu',e=>e.preventDefault());
+addEventListener('keydown',e=>{keys[e.key]=1;if(e.key.startsWith('Arrow'))e.preventDefault();const a={1:'box',2:'ball',3:'plank',f:'throw',x:'del',r:'reset'}[e.key.toLowerCase()];if(a&&!e.repeat)act(a)});
+addEventListener('keyup',e=>keys[e.key]=0);
+addEventListener('resize',()=>{cam.aspect=innerWidth/innerHeight;cam.updateProjectionMatrix();R.setSize(innerWidth,innerHeight)});
+document.querySelectorAll('[data-m]').forEach(b=>b.onclick=()=>load(+b.dataset.m));
+document.querySelectorAll('[data-a]').forEach(b=>b.onclick=()=>act(b.dataset.a));
+const vb=document.getElementById('vr');
+if(navigator.xr)navigator.xr.isSessionSupported('immersive-vr').then(ok=>vb.hidden=!ok).catch(()=>{});
+vb.onclick=async()=>{try{R.xr.setSession(await navigator.xr.requestSession('immersive-vr',{optionalFeatures:['local-floor']}))}catch(e){vb.textContent='VR er blokeret her'}};
+load(0);
+</script></body></html>
