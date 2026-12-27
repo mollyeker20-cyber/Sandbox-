@@ -116,7 +116,8 @@ function vrMove(dt){
   for(const h of hands){
     // lange gorillaarme: hånden rækker 1,35 gange længere end din egen
     const p=h.grip.getWorldPosition(V()).sub(head).multiplyScalar(1.35).clampLength(0,1.5).add(head);
-    if(h.a){const d=p.clone().sub(h.a);if(d.dot(h.n)>.02||d.length()>1)h.a=null}
+    if(h.a){const d=p.clone().sub(h.a);if(h.n.y<.7)h.a.y-=1.5*dt; // man glider ned ad vægge
+      if(d.dot(h.n)>.04||d.length()>.8||!solids.some(o=>o!=held&&push(h.a.clone(),.13,o)))h.a=h.f=null}
     if(!h.a){
       const from=h.f&&h.f.distanceTo(p)<1?h.f:p,steps=Math.ceil(from.distanceTo(p)/.05)||1;
       for(let s=1;s<=steps&&!h.a;s++){const q=from.clone().lerp(p,s/steps);
@@ -142,12 +143,15 @@ R.setAnimationLoop(t=>{
   let planted=xr?vrMove(dt):0;
   if(!xr&&anchor){
     const f=V(-Math.sin(yaw),0,-Math.cos(yaw)),r=V(Math.cos(yaw),0,-Math.sin(yaw));
-    const step=f.multiplyScalar(dy*.014).addScaledVector(r,-dx*.012);step.y=dy*.012;
+    const step=f.multiplyScalar(dy*.014).addScaledVector(r,-dx*.012);step.y=dy*.012-1.5*dt;
     vel.lerp(step.divideScalar(dt).clampLength(0,14),.35);planted=1;
     pos.addScaledVector(vel,dt);
     if(pos.distanceTo(anchor)>6)grabEnd();
   }else if(!planted){vel.y-=grav*dt;pos.addScaledVector(vel,dt)}
   dx=dy=0;
+  let wx=(keys.d?1:0)-(keys.a?1:0),wz=(keys.s?1:0)-(keys.w?1:0);
+  if(xr)for(const h of hands){const p=h.src&&h.src.gamepad;if(p&&h.src.handedness=='left'){const x=p.axes[2]||0,z=p.axes[3]||0;if(Math.hypot(x,z)>.2)wx=x,wz=z}}
+  if(wx||wz){const f=cam.getWorldDirection(V());f.y=0;f.normalize();pos.addScaledVector(f,-wz*3.5*dt).addScaledVector(V(-f.z,0,f.x),wx*3.5*dt)}
   for(const o of solids){if(o==held)continue;const n=push(pos,.5,o);if(n){const i=vel.dot(n);if(i<0)vel.addScaledVector(n,-i);if(n.y>.7&&!anchor)vel.x*=.88,vel.z*=.88}}
   if(pos.y<-20)load(map);
   rig.position.set(pos.x,pos.y-(xr?.5:0),pos.z);
