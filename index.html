@@ -92,7 +92,8 @@ function physics(dt){
   }
 }
 // VR: rigtig armbevægelse med controllerne
-const hands=[0,1].map(i=>{const g=R.xr.getController(i);g.add(new T.Mesh(new T.SphereGeometry(.09),new T.MeshLambertMaterial({color:0xc98b52})));rig.add(g);const h={g,a:null,n:null,src:null,turned:false,clicked:false};
+const hands=[0,1].map(i=>{const g=R.xr.getController(i);const grip=R.xr.getControllerGrip(i),mesh=new T.Mesh(new T.SphereGeometry(.11),new T.MeshLambertMaterial({color:0xc98b52}));
+  rig.add(g,grip);scene.add(mesh);const h={g,grip,mesh,a:null,n:null,f:null,src:null,turned:false,clicked:false};
   g.addEventListener('connected',e=>h.src=e.data);
   g.addEventListener('selectstart',()=>{aimer=g;act(h.src&&h.src.handedness=='left'?'del':'throw')});
   g.addEventListener('squeezestart',()=>{aimer=g;act(h.src&&h.src.handedness=='left'?'ball':'box')});
@@ -101,21 +102,34 @@ function vrButtons(){
   for(const h of hands){const p=h.src&&h.src.gamepad;if(!p)continue;
     const x=p.axes[2]||0,c=!!(p.buttons[3]&&p.buttons[3].pressed);
     if(h.src.handedness=='right'){
-      if(Math.abs(x)>.7&&!h.turned){rig.rotation.y-=Math.sign(x)*Math.PI/6;h.turned=true;hands.forEach(k=>k.a=null)}
+      if(Math.abs(x)>.7&&!h.turned){rig.rotation.y-=Math.sign(x)*Math.PI/6;h.turned=true;hands.forEach(k=>k.a=k.f=null)}
       if(Math.abs(x)<.3)h.turned=false;
       if(c&&!h.clicked)load((map+1)%3);
     }else if(c&&!h.clicked)act('plank');
     h.clicked=c;
   }
 }
+const hist=[];
 function vrMove(dt){
   const move=V();let n=0;rig.updateMatrixWorld(true);
+  const head=cam.getWorldPosition(V());
   for(const h of hands){
-    const p=h.g.getWorldPosition(V());
-    if(h.a){const d=p.clone().sub(h.a);if(d.dot(h.n)>.06||d.length()>.8)h.a=null;else{move.sub(d);n++;continue}}
-    for(const o of solids){const q=p.clone(),nn=push(q,.09,o);if(nn){h.a=q;h.n=nn;move.add(q.clone().sub(p));n++;break}}
+    // lange gorillaarme: hånden rækker 1,35 gange længere end din egen
+    const p=h.grip.getWorldPosition(V()).sub(head).multiplyScalar(1.35).clampLength(0,1.5).add(head);
+    if(h.a){const d=p.clone().sub(h.a);if(d.dot(h.n)>.02||d.length()>1)h.a=null}
+    if(!h.a){
+      const from=h.f&&h.f.distanceTo(p)<1?h.f:p,steps=Math.ceil(from.distanceTo(p)/.05)||1;
+      for(let s=1;s<=steps&&!h.a;s++){const q=from.clone().lerp(p,s/steps);
+        for(const o of solids){if(o==held)continue;const nn=push(q,.11,o);if(nn){h.a=q;h.n=nn;const hp=h.src&&h.src.gamepad&&h.src.gamepad.hapticActuators;if(hp&&hp[0])hp[0].pulse(.4,30);break}}}
+    }
+    h.f=(h.a||p).clone();h.mesh.position.copy(h.f);
+    if(h.a){move.add(h.a.clone().sub(p));n++}
   }
-  if(n){move.divideScalar(n);pos.add(move);vel.copy(move).divideScalar(dt).clampLength(0,10)}
+  if(n){move.divideScalar(n).clampLength(0,.5);pos.add(move);hist.push(move.clone().divideScalar(dt));if(hist.length>8)hist.shift();vel.set(0,0,0)}
+  else if(hist.length){
+    // afsæt: gennemsnittet af de sidste skub bliver til et spring
+    for(const v of hist)vel.add(v);vel.divideScalar(hist.length);
+    if(vel.length()>1.5)vel.multiplyScalar(1.25).clampLength(0,11);hist.length=0}
   return n;
 }
 let last=0;
@@ -138,7 +152,7 @@ R.setAnimationLoop(t=>{
   if(pos.y<-20)load(map);
   rig.position.set(pos.x,pos.y-(xr?.5:0),pos.z);
   if(!xr){cam.position.set(0,.6,0);cam.rotation.set(pitch,yaw,0,'YXZ')}
-  hands.forEach(h=>h.g.visible=xr);
+  hands.forEach(h=>h.mesh.visible=xr);
   physics(dt);R.render(scene,cam);
 });
 let looking=null,pulling=null;
